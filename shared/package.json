@@ -1,0 +1,17 @@
+{
+  "name": "@supermarket/shared",
+  "version": "1.0.0",
+  "description": "Shared schemas and types for Smart Notifications Centre",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc",
+    "watch": "tsc -w"
+  },
+  "dependencies": {
+    "zod": "^3.23.8"
+  },
+  "devDependencies": {
+    "typescript": "^5.5.4"
+  }
+}

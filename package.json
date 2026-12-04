@@ -1,0 +1,23 @@
+{
+  "name": "smart-notifications-centre",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "shared",
+    "server",
+    "client"
+  ],
+  "scripts": {
+    "build:shared": "npm run build --workspace=@supermarket/shared",
+    "build:server": "npm run build --workspace=@supermarket/server",
+    "build:client": "npm run build --workspace=@supermarket/client",
+    "build": "npm run build:shared && npm run build:server && npm run build:client",
+    "dev:server": "npm run dev --workspace=@supermarket/server",
+    "dev:client": "npm run dev --workspace=@supermarket/client",
+    "dev": "npm run build:shared && npx concurrently \"npm run dev:server\" \"npm run dev:client\"",
+    "test:server": "npm run test --workspace=@supermarket/server"
+  },
+  "devDependencies": {
+    "concurrently": "^8.2.2"
+  }
+}
