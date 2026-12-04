@@ -44,8 +44,19 @@ export function useSocket({ customerId, onNewNotification, onNotificationUpdated
     useEffect(() => {
         if (!customerId)
             return;
-        
-        const socket = io('/', {
+
+        const apiOrigin = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
+        const isVercelSameOrigin =
+            typeof window !== 'undefined' &&
+            window.location.hostname.endsWith('.vercel.app') &&
+            !apiOrigin;
+
+        // Vercel serverless functions do not host persistent Socket.IO WebSockets; stay gracefully in HTTP polling/in-app mode
+        if (isVercelSameOrigin) {
+            return;
+        }
+
+        const socket = io(apiOrigin || '/', {
             transports: ['websocket', 'polling'],
             reconnection: true,
             reconnectionAttempts: Infinity,

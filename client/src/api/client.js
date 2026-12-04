@@ -1,6 +1,7 @@
 import { ImageFileMetaSchema } from '@supermarket/shared';
 
-const BASE_URL = '/api';
+const API_ORIGIN = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
+const BASE_URL = `${API_ORIGIN}/api`;
 const TOKEN_KEY = 'retailmedium_admin_token';
 
 /** Appends a cache-busting version param to bundled category PNG URLs so browsers load updated HD assets. */

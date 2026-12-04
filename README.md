@@ -27,9 +27,9 @@ Retailmedium is a responsive **3D Indian Neighbourhood Supermarket Website** pow
 
 ## 3. Technology Stack
 
-- **Frontend**: React 18, TypeScript, Vite, Tailwind CSS, React Hook Form, Zod (`@hookform/resolvers`), Socket.IO Client, Lucide Icons
-- **Backend**: Node.js, Express.js, TypeScript, Socket.IO, Mongoose, Multer, JWT (`jsonwebtoken`), `bcryptjs`, Nodemailer, `web-push`
-- **Shared Validation**: `@supermarket/shared` workspace package (Zod schemas + inferred TypeScript types)
+- **Frontend**: React 18, JavaScript (ES Modules / JSX), Vite, Tailwind CSS, Framer Motion, React Hook Form, Zod (`@hookform/resolvers`), Socket.IO Client, Lucide Icons
+- **Backend**: Node.js, Express.js, JavaScript (ES Modules), Socket.IO, Mongoose, Multer, JWT (`jsonwebtoken`), `bcryptjs`, Nodemailer, `web-push`
+- **Shared Validation**: `@supermarket/shared` workspace package (Zod schemas + INR & delivery calculation helpers)
 - **Database**: MongoDB via Mongoose (with seamless automatic in-memory fallback if local `mongod` is offline)
 - **Testing**: Vitest (Unit + Shared Schema + Concurrency + Full HTTP/Socket.IO Integration tests)
 
@@ -87,63 +87,72 @@ flowchart TD
 
 ```
 ├── package.json                       # Monorepo workspace scripts
+├── vercel.json                        # Full-stack Vercel routing & build config
+├── api/index.mjs                      # Vercel serverless Express entry point
 ├── README.md                          # Architecture & setup documentation
 ├── shared/                            # @supermarket/shared package
 │   └── src/
-│       ├── schemas.ts                 # Shared Zod schemas for all forms & queries
-│       ├── types.ts                   # Shared TypeScript interfaces
-│       └── index.ts                   # Exports & Zod error formatter
+│       ├── schemas.js                 # Shared Zod schemas for all forms & queries
+│       └── index.js                   # Exports, INR formatter & Zod error formatter
 ├── server/                            # @supermarket/server package
 │   ├── uploads/                       # Uploaded product/category/promo images
 │   ├── src/
 │   │   ├── db/
-│   │   │   ├── connect.ts             # MongoDB connection with fallback handling
-│   │   │   ├── models.ts              # Mongoose schemas (Admin, Category, Product, Notification, etc.)
-│   │   │   ├── seed.ts                # Initial Admin, 9 Categories, Products & Seed Alerts
-│   │   │   └── store.ts               # Data layer + timestamp fencing & idempotency
+│   │   │   ├── connect.js             # MongoDB connection with fallback handling
+│   │   │   ├── models.js              # Mongoose schemas (Admin, Category, Product, Order, Notification, etc.)
+│   │   │   ├── seed.js                # Initial Admin, 18 Categories, 89+ Products & Seed Alerts
+│   │   │   └── store.js               # Data layer + atomic stock, timestamp fencing & idempotency
 │   │   ├── engine/
-│   │   │   └── fanout.ts              # Multi-channel dispatcher (In-App, Nodemailer, Web Push)
+│   │   │   └── fanout.js              # Multi-channel dispatcher (In-App, Nodemailer, Web Push)
 │   │   ├── middleware/
-│   │   │   ├── auth.ts                # JWT verification & Admin role guard
-│   │   │   └── validate.ts            # Shared Zod body/query validator
+│   │   │   ├── auth.js                # JWT verification & Admin role guard
+│   │   │   └── validate.js            # Shared Zod body/query validator
 │   │   ├── realtime/
-│   │   │   └── socketio.ts            # Socket.IO hub, customer rooms & reconnect catch-up
+│   │   │   └── socketio.js            # Socket.IO hub, customer rooms & reconnect catch-up
 │   │   ├── routes/
-│   │   │   ├── auth.ts                # Admin login & session check
-│   │   │   ├── categories.ts          # Public read & Admin category CRUD
-│   │   │   ├── notifications.ts       # Customer feed, mark-read, Admin stats & broadcast
-│   │   │   ├── preferences.ts         # Customer preference management
-│   │   │   ├── products.ts            # Public catalog/filters & Admin product CRUD
-│   │   │   ├── push.ts                # VAPID public key & push subscription storage
-│   │   │   └── upload.ts              # Multer image upload with shared validation
-│   │   └── index.ts                   # Express + Socket.IO server entry point
+│   │   │   ├── auth.js                # Admin login, profile & session check
+│   │   │   ├── categories.js          # Public read & Admin category CRUD
+│   │   │   ├── notifications.js       # Customer feed, mark-read, Admin stats & broadcast
+│   │   │   ├── offers.js              # Public offers & Admin offer CRUD
+│   │   │   ├── orders.js              # Cart validation, COD checkout & Admin order management
+│   │   │   ├── preferences.js         # Customer preference management
+│   │   │   ├── products.js            # Public catalog/filters & Admin product CRUD
+│   │   │   ├── push.js                # VAPID public key & push subscription storage
+│   │   │   ├── settings.js            # Homepage & Company CMS settings
+│   │   │   └── upload.js              # Multer image upload with shared validation
+│   │   └── index.js                   # Express + Socket.IO server entry point
 │   └── test/                          # Vitest test suites
-│       ├── validation.test.ts
-│       ├── fanout.test.ts
-│       ├── concurrency.test.ts
-│       └── integration.test.ts
+│       ├── validation.test.js
+│       ├── fanout.test.js
+│       ├── concurrency.test.js
+│       └── integration.test.js
 └── client/                            # @supermarket/client package
     ├── public/
-    │   └── sw.js                      # Service Worker for Web Push notifications
+    │   ├── sw.js                      # Service Worker for Web Push notifications
+    │   └── uploads/                   # Bundled storefront hero, category & product images
     └── src/
-        ├── api/client.ts              # Typed REST client
-        ├── hooks/useSocket.ts         # Socket.IO reconnection, latency & catch-up hook
-        ├── utils/customerIdentity.ts  # Anonymous customerId generator
+        ├── api/client.js              # REST API client
+        ├── context/CartContext.jsx    # Persistent shopping cart & live stock sync
+        ├── hooks/useSocket.js         # Socket.IO reconnection, latency & catch-up hook
+        ├── utils/customerIdentity.js  # Anonymous customerId generator
         ├── components/
-        │   ├── CustomerHeader.tsx
-        │   ├── ImageUploadField.tsx
-        │   ├── ProductCard.tsx
-        │   └── ProductDetailModal.tsx
+        │   ├── CustomerHeader.jsx
+        │   ├── ImageUploadField.jsx
+        │   └── ProductCard.jsx
         ├── pages/
-        │   ├── HomePage.tsx
-        │   ├── ProductsPage.tsx
-        │   ├── CategoriesPage.tsx
-        │   ├── CustomerNotificationsPage.tsx
-        │   ├── AboutPage.tsx
-        │   ├── ContactPage.tsx
-        │   ├── AdminLoginPage.tsx
-        │   └── AdminDashboardPage.tsx
-        └── App.tsx
+        │   ├── HomePage.jsx
+        │   ├── ProductsPage.jsx
+        │   ├── ProductDetailPage.jsx
+        │   ├── CategoriesPage.jsx
+        │   ├── CartPage.jsx
+        │   ├── CheckoutPage.jsx
+        │   ├── OrderConfirmationPage.jsx
+        │   ├── CustomerNotificationsPage.jsx
+        │   ├── AboutPage.jsx
+        │   ├── ContactPage.jsx
+        │   ├── AdminLoginPage.jsx
+        │   └── AdminDashboardPage.jsx
+        └── App.jsx
 ```
 
 ---

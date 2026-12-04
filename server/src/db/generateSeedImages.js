@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
 
 function escapeXml(str) {
     return str
@@ -38,26 +39,38 @@ function buildSvgArtwork(spec) {
 }
 
 export function ensureSeedImages(categorySpecs, productSpecs) {
-    const uploadsRoot = path.resolve(process.cwd(), 'uploads');
+    // Vercel serverless runtime has a read-only filesystem; static uploads live in client/public/uploads & server/uploads
+    if (process.env.VERCEL) {
+        return;
+    }
+
+    const __filename = fileURLToPath(import.meta.url);
+    const __dirname = path.dirname(__filename);
+    const uploadsRoot = path.resolve(__dirname, '../../uploads');
     const catDir = path.join(uploadsRoot, 'categories');
     const prodDir = path.join(uploadsRoot, 'products');
-    
-    if (!fs.existsSync(catDir))
-        fs.mkdirSync(catDir, { recursive: true });
-    if (!fs.existsSync(prodDir))
-        fs.mkdirSync(prodDir, { recursive: true });
-    
-    for (const spec of categorySpecs) {
-        const target = path.join(catDir, spec.filename);
-        if (!fs.existsSync(target)) {
-            fs.writeFileSync(target, buildSvgArtwork(spec), 'utf-8');
+
+    try {
+        if (!fs.existsSync(catDir))
+            fs.mkdirSync(catDir, { recursive: true });
+        if (!fs.existsSync(prodDir))
+            fs.mkdirSync(prodDir, { recursive: true });
+
+        for (const spec of categorySpecs) {
+            const target = path.join(catDir, spec.filename);
+            if (!fs.existsSync(target)) {
+                fs.writeFileSync(target, buildSvgArtwork(spec), 'utf-8');
+            }
+        }
+
+        for (const spec of productSpecs) {
+            const target = path.join(prodDir, spec.filename);
+            if (!fs.existsSync(target)) {
+                fs.writeFileSync(target, buildSvgArtwork(spec), 'utf-8');
+            }
         }
     }
-    
-    for (const spec of productSpecs) {
-        const target = path.join(prodDir, spec.filename);
-        if (!fs.existsSync(target)) {
-            fs.writeFileSync(target, buildSvgArtwork(spec), 'utf-8');
-        }
+    catch (err) {
+        console.warn('⚠️  [SeedImages] Skipping seed image write:', err?.message || err);
     }
 }

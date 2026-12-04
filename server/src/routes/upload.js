@@ -11,20 +11,31 @@ export const uploadRouter = Router();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const isServerless = Boolean(process.env.VERCEL);
 const uploadsDir = path.resolve(__dirname, '../../uploads');
-if (!fs.existsSync(uploadsDir)) {
-    fs.mkdirSync(uploadsDir, { recursive: true });
+
+if (!isServerless) {
+    try {
+        if (!fs.existsSync(uploadsDir)) {
+            fs.mkdirSync(uploadsDir, { recursive: true });
+        }
+    }
+    catch {
+        // Ignore directory creation errors on read-only filesystems
+    }
 }
 
-const storage = multer.diskStorage({
-    destination: (_req, _file, cb) => {
-        cb(null, uploadsDir);
-    },
-    filename: (_req, file, cb) => {
-        const ext = path.extname(file.originalname).toLowerCase() || '.png';
-        cb(null, `img-${uuidv4().slice(0, 12)}${ext}`);
-    }
-});
+const storage = isServerless
+    ? multer.memoryStorage()
+    : multer.diskStorage({
+        destination: (_req, _file, cb) => {
+            cb(null, uploadsDir);
+        },
+        filename: (_req, file, cb) => {
+            const ext = path.extname(file.originalname).toLowerCase() || '.png';
+            cb(null, `img-${uuidv4().slice(0, 12)}${ext}`);
+        }
+    });
 
 const upload = multer({
     storage,
@@ -40,25 +51,37 @@ uploadRouter.post('/', requireAdminAuth, (req, res) => {
             }
             return res.status(400).json({ error: err.message || 'Image upload failed' });
         }
-        
+
         if (!req.file) {
             return res.status(400).json({ error: 'No image file provided' });
         }
-        
+
         const parsed = ImageFileMetaSchema.safeParse({
             mimetype: req.file.mimetype,
             size: req.file.size
         });
-        
+
         if (!parsed.success) {
-            // Delete rejected uploaded file immediately
-            fs.unlink(req.file.path, () => { });
+            if (req.file.path) {
+                fs.unlink(req.file.path, () => { });
+            }
             return res.status(400).json({
                 error: 'Validation Failed',
                 details: formatZodErrors(parsed.error)
             });
         }
-        
+
+        if (isServerless && req.file.buffer) {
+            const base64 = req.file.buffer.toString('base64');
+            return res.status(201).json({
+                success: true,
+                imageUrl: `data:${req.file.mimetype};base64,${base64}`,
+                filename: req.file.originalname || `img-${uuidv4().slice(0, 12)}.png`,
+                mimetype: req.file.mimetype,
+                size: req.file.size
+            });
+        }
+
         return res.status(201).json({
             success: true,
             imageUrl: `/uploads/${req.file.filename}`,

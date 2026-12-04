@@ -27,16 +27,44 @@ const serverRootDir = path.resolve(__dirname, '..');
 const app = express();
 const server = http.createServer(app);
 
-// Ensure uploads directory exists regardless of process working directory
+// Ensure uploads directory exists locally regardless of working directory
 const uploadsDir = path.resolve(serverRootDir, 'uploads');
-if (!fs.existsSync(uploadsDir)) {
-    fs.mkdirSync(uploadsDir, { recursive: true });
+if (!process.env.VERCEL) {
+    try {
+        if (!fs.existsSync(uploadsDir)) {
+            fs.mkdirSync(uploadsDir, { recursive: true });
+        }
+    }
+    catch {
+        // Ignore mkdir errors in read-only environments
+    }
 }
 
 // Middleware
 app.use(cors({ origin: true, credentials: true }));
 app.use(express.json({ limit: '5mb' }));
-app.use('/uploads', express.static(uploadsDir));
+if (fs.existsSync(uploadsDir)) {
+    app.use('/uploads', express.static(uploadsDir));
+}
+
+// Ensure DB connection / fallback initialization runs once before API requests (essential for Vercel serverless)
+let initPromise = null;
+export function ensureInitialized() {
+    if (!initPromise) {
+        initPromise = connectMongoDB();
+    }
+    return initPromise;
+}
+
+app.use('/api', async (_req, _res, next) => {
+    try {
+        await ensureInitialized();
+        next();
+    }
+    catch (err) {
+        next(err);
+    }
+});
 
 // API Routes
 app.use('/api/auth', authRouter);
@@ -58,12 +86,14 @@ app.get('/api/health', (_req, res) => {
     });
 });
 
-// Initialize Socket.IO real-time hub
-socketManager.initialize(server);
+// Initialize Socket.IO real-time hub (skip in Vercel stateless serverless runtime)
+if (!process.env.VERCEL) {
+    socketManager.initialize(server);
+}
 
 // Production SPA fallback so direct route access and page refreshes work
 const clientDistDir = path.resolve(serverRootDir, '../client/dist');
-if (fs.existsSync(clientDistDir)) {
+if (!process.env.VERCEL && fs.existsSync(clientDistDir)) {
     app.use(express.static(clientDistDir));
     app.get('*', (req, res, next) => {
         if (req.path.startsWith('/api') ||
@@ -77,9 +107,9 @@ if (fs.existsSync(clientDistDir)) {
 
 const PORT = process.env.PORT || 3001;
 
-// Connect to MongoDB and start listening (skip auto-listen during Vitest imports if NODE_ENV=test)
-if (process.env.NODE_ENV !== 'test') {
-    connectMongoDB().then(() => {
+// Connect to MongoDB and start listening (skip auto-listen during Vitest imports or Vercel serverless)
+if (process.env.NODE_ENV !== 'test' && !process.env.VERCEL) {
+    ensureInitialized().then(() => {
         server.listen(PORT, () => {
             console.log(`🛒 [Retailmedium Server] Running on http://localhost:${PORT}`);
             console.log(`🔌 [Socket.IO Hub] Ready on http://localhost:${PORT}/socket.io/`);
@@ -87,4 +117,5 @@ if (process.env.NODE_ENV !== 'test') {
     });
 }
 
+export default app;
 export { app, server };

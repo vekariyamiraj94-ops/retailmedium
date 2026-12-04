@@ -1,0 +1,9 @@
+{
+  "version": 2,
+  "rewrites": [
+    {
+      "source": "/((?!api/|uploads/|assets/|sw\\.js).*)",
+      "destination": "/index.html"
+    }
+  ]
+}

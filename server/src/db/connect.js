@@ -2,8 +2,14 @@ import mongoose from 'mongoose';
 import { db } from './store.js';
 
 export async function connectMongoDB() {
+    if (process.env.VERCEL && !process.env.MONGODB_URI) {
+        console.log('⚡ [MongoDB] Vercel environment without MONGODB_URI — using seeded in-memory store.');
+        db.setMongoReady(false);
+        return;
+    }
+
     const uri = process.env.MONGODB_URI || 'mongodb://localhost:27017/retailmedium';
-    
+
     try {
         mongoose.set('strictQuery', false);
         // 4-second timeout so app boots instantly even if MongoDB isn't running locally
