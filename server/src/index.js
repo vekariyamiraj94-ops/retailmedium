@@ -1,11 +1,13 @@
+import './config/env.js';
 import http from 'http';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import express from 'express';
 import cors from 'cors';
-import dotenv from 'dotenv';
+import { isProduction } from './config/env.js';
 import { connectMongoDB } from './db/connect.js';
+import { db } from './db/store.js';
 import { socketManager } from './realtime/socketio.js';
 import { authRouter } from './routes/auth.js';
 import { categoriesRouter } from './routes/categories.js';
@@ -17,8 +19,6 @@ import { uploadRouter } from './routes/upload.js';
 import { offersRouter } from './routes/offers.js';
 import { settingsRouter } from './routes/settings.js';
 import { ordersRouter } from './routes/orders.js';
-
-dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -51,14 +51,22 @@ if (fs.existsSync(uploadsDir)) {
 let initPromise = null;
 export function ensureInitialized() {
     if (!initPromise) {
-        initPromise = connectMongoDB();
+        initPromise = connectMongoDB().catch((err) => {
+            initPromise = null;
+            throw err;
+        });
     }
     return initPromise;
 }
 
-app.use('/api', async (_req, _res, next) => {
+app.use('/api', async (_req, res, next) => {
     try {
         await ensureInitialized();
+        if (isProduction() && !db.isMongoReady) {
+            return res.status(503).json({
+                error: 'Database unavailable: MongoDB Atlas connection is required in production.'
+            });
+        }
         next();
     }
     catch (err) {
@@ -79,9 +87,18 @@ app.use('/api/settings', settingsRouter);
 app.use('/api/orders', ordersRouter);
 
 app.get('/api/health', (_req, res) => {
+    if (isProduction() && !db.isMongoReady) {
+        return res.status(503).json({
+            status: 'unhealthy',
+            service: 'Retailmedium Supermarket & Smart Notifications Centre',
+            database: 'disconnected',
+            timestamp: new Date().toISOString()
+        });
+    }
     res.json({
         status: 'healthy',
         service: 'Retailmedium Supermarket & Smart Notifications Centre',
+        database: db.isMongoReady ? 'mongodb' : 'memory',
         timestamp: new Date().toISOString()
     });
 });
@@ -105,16 +122,29 @@ if (!process.env.VERCEL && fs.existsSync(clientDistDir)) {
     });
 }
 
-const PORT = process.env.PORT || 3001;
+app.use((err, _req, res, _next) => {
+    console.error('❌ [Retailmedium Server Error]:', err?.message || err);
+    const status = err?.status || (isProduction() && !db.isMongoReady ? 503 : 500);
+    res.status(status).json({
+        error: isProduction() ? 'Internal server error' : (err?.message || 'Internal server error')
+    });
+});
+
+const PORT = Number(process.env.PORT) || 3001;
 
 // Connect to MongoDB and start listening (skip auto-listen during Vitest imports or Vercel serverless)
 if (process.env.NODE_ENV !== 'test' && !process.env.VERCEL) {
-    ensureInitialized().then(() => {
-        server.listen(PORT, () => {
-            console.log(`🛒 [Retailmedium Server] Running on http://localhost:${PORT}`);
-            console.log(`🔌 [Socket.IO Hub] Ready on http://localhost:${PORT}/socket.io/`);
+    ensureInitialized()
+        .then(() => {
+            server.listen(PORT, '0.0.0.0', () => {
+                console.log(`🛒 [Retailmedium Server] Running on port ${PORT}`);
+                console.log(`🔌 [Socket.IO Hub] Ready on port ${PORT} (/socket.io/)`);
+            });
+        })
+        .catch((err) => {
+            console.error('❌ [Retailmedium Server] Startup failed:', err?.message || err);
+            process.exit(1);
         });
-    });
 }
 
 export default app;

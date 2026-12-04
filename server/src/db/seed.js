@@ -1,19 +1,26 @@
 import bcrypt from 'bcryptjs';
+import { getInitialAdminPassword } from '../config/env.js';
 import { ensureSeedImages } from './generateSeedImages.js';
 
-const DEFAULT_ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'admin123';
-const ADMIN_PASSWORD_HASH = bcrypt.hashSync(DEFAULT_ADMIN_PASSWORD, 10);
+/**
+ * Build initial admin seed record on demand so dotenv & production validation
+ * always run before reading ADMIN_PASSWORD.
+ */
+export function getSeedAdmins() {
+    const initialPassword = getInitialAdminPassword();
+    const passwordHash = bcrypt.hashSync(initialPassword, 10);
 
-export const SEED_ADMINS = [
-    {
-        id: 'admin-1',
-        username: 'admin',
-        name: 'Store Administrator',
-        email: 'admin@retailmedium.com',
-        role: 'admin',
-        passwordHash: ADMIN_PASSWORD_HASH
-    }
-];
+    return [
+        {
+            id: 'admin-1',
+            username: 'admin',
+            name: 'Store Administrator',
+            email: 'admin@retailmedium.com',
+            role: 'admin',
+            passwordHash
+        }
+    ];
+}
 
 const now = Date.now();
 const minsAgo = (m) => new Date(now - m * 60 * 1000).toISOString();

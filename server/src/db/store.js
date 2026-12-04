@@ -1,8 +1,9 @@
 import { v4 as uuidv4 } from 'uuid';
 import bcrypt from 'bcryptjs';
 import { calculateDeliveryCharge, formatINR } from '@supermarket/shared';
+import { isProduction } from '../config/env.js';
 import { AdminModel, CategoryModel, ProductModel, OfferModel, SiteSettingsModel, NotificationModel, CustomerPreferenceModel, CustomerReadModel, PushSubModel, ActivityLogModel, OrderModel } from './models.js';
-import { SEED_ADMINS, SEED_CATEGORIES, SEED_PRODUCTS, SEED_OFFERS, SEED_HOMEPAGE_SETTINGS, SEED_COMPANY_INFO, SEED_NOTIFICATIONS, SEED_ACTIVITIES, OLD_TO_NEW_CATEGORY_MAP, generateAllSeedImages } from './seed.js';
+import { getSeedAdmins, SEED_CATEGORIES, SEED_PRODUCTS, SEED_OFFERS, SEED_HOMEPAGE_SETTINGS, SEED_COMPANY_INFO, SEED_NOTIFICATIONS, SEED_ACTIVITIES, generateAllSeedImages } from './seed.js';
 
 class RetailmediumDatabaseService {
     memAdmins = new Map();
@@ -20,9 +21,24 @@ class RetailmediumDatabaseService {
     memOrders = new Map();
     stockLock = Promise.resolve();
     isMongoReady = false;
+    hasSeededMongo = false;
     
     constructor() {
         this.resetMemory();
+    }
+
+    ensureMongoInProduction() {
+        if (isProduction() && !this.isMongoReady) {
+            throw new Error('Database unavailable: MongoDB Atlas connection is required in production.');
+        }
+    }
+
+    handleMongoError(context, err) {
+        if (isProduction()) {
+            console.error(`❌ [MongoDB] ${context}:`, err);
+            throw err;
+        }
+        console.warn(`${context}:`, err);
     }
     
     async withStockLock(fn) {
@@ -55,7 +71,9 @@ class RetailmediumDatabaseService {
         this.memActivities = [];
         this.memOrders.clear();
         
-        SEED_ADMINS.forEach((a) => this.memAdmins.set(a.id, { ...a }));
+        if (!isProduction()) {
+            getSeedAdmins().forEach((a) => this.memAdmins.set(a.id, { ...a }));
+        }
         SEED_CATEGORIES.forEach((c) => this.memCategories.set(c.id, { ...c }));
         SEED_PRODUCTS.forEach((p) => this.memProducts.set(p.id, { ...p, variants: p.variants ? [...p.variants] : [] }));
         SEED_OFFERS.forEach((o) => this.memOffers.set(o.id, { ...o, productIds: [...o.productIds] }));
@@ -65,10 +83,11 @@ class RetailmediumDatabaseService {
         this.memActivities = [...SEED_ACTIVITIES];
     }
     
-    setMongoReady(ready) {
+    async setMongoReady(ready) {
         this.isMongoReady = ready;
-        if (ready) {
-            this.seedMongoIfEmpty();
+        if (ready && !this.hasSeededMongo) {
+            await this.seedMongoIfEmpty();
+            this.hasSeededMongo = true;
         }
     }
     
@@ -78,134 +97,82 @@ class RetailmediumDatabaseService {
             
             const adminCount = await AdminModel.countDocuments();
             if (adminCount === 0) {
-                for (const a of SEED_ADMINS) {
-                    await AdminModel.create({
-                        id: a.id,
-                        username: a.username,
-                        name: a.name,
-                        email: a.email,
-                        avatarUrl: a.avatarUrl || '',
-                        password: a.passwordHash,
-                        role: 'admin'
-                    });
-                }
-            }
-            
-            // 1. Seed all 18 new categories idempotently FIRST so foreign category references always exist
-            const newCategoryIdSet = new Set(SEED_CATEGORIES.map((c) => c.id));
-            for (const c of SEED_CATEGORIES) {
-                const existing = (await CategoryModel.findOne({ id: c.id }).lean());
-                if (!existing) {
-                    await CategoryModel.create(c);
-                }
-                else {
-                    await CategoryModel.updateOne({ id: c.id }, {
-                        $set: {
-                            imageUrl: c.imageUrl,
-                            displayOrder: c.displayOrder,
-                            isEnabled: existing.isEnabled ?? true
+                for (const a of getSeedAdmins()) {
+                    await AdminModel.updateOne({ id: a.id }, {
+                        $setOnInsert: {
+                            id: a.id,
+                            username: a.username,
+                            name: a.name,
+                            email: a.email,
+                            avatarUrl: a.avatarUrl || '',
+                            password: a.passwordHash,
+                            role: 'admin'
                         }
-                    });
+                    }, { upsert: true });
                 }
             }
             
-            // 2. Safely reassign any existing/custom products on legacy categories BEFORE deleting old categories
-            for (const [oldCatId, newCatId] of Object.entries(OLD_TO_NEW_CATEGORY_MAP)) {
-                if (oldCatId !== newCatId) {
-                    await ProductModel.updateMany({ categoryId: oldCatId }, { $set: { categoryId: newCatId } });
+            // Seed 18 categories idempotently ONLY when collection is empty (never overwrite or delete existing data)
+            const categoryCount = await CategoryModel.countDocuments();
+            if (categoryCount === 0) {
+                for (const c of SEED_CATEGORIES) {
+                    await CategoryModel.updateOne({ id: c.id }, { $setOnInsert: c }, { upsert: true });
                 }
             }
             
-            // 3. Reclassify migrated seed products cleanly & idempotently insert all 90 initial products
-            for (const p of SEED_PRODUCTS) {
-                const existing = (await ProductModel.findOne({ id: p.id }).lean());
-                if (!existing) {
-                    await ProductModel.create(p);
-                }
-                else {
-                    // Ensure previously seeded product matches the new 18-category ID without dropping admin edits
-                    const validCat = newCategoryIdSet.has(existing.categoryId) ? p.categoryId : p.categoryId;
-                    await ProductModel.updateOne({ id: p.id }, {
-                        $set: {
-                            imageUrl: p.imageUrl,
-                            categoryId: validCat,
-                            brand: existing.brand || p.brand,
-                            packSize: existing.packSize || p.packSize || '',
-                            isNewArrival: existing.isNewArrival ?? p.isNewArrival,
-                            variants: existing.variants?.length ? existing.variants : p.variants
-                        }
-                    });
+            // Seed initial products idempotently ONLY when collection is empty (preserve all existing products)
+            const productCount = await ProductModel.countDocuments();
+            if (productCount === 0) {
+                for (const p of SEED_PRODUCTS) {
+                    await ProductModel.updateOne({ id: p.id }, { $setOnInsert: p }, { upsert: true });
                 }
             }
             
-            // 4. Delete obsolete/old categories (and disallow Paan Corner / Chicken, Meat & Fish)
-            const oldCategoryIds = Array.from(new Set(Object.keys(OLD_TO_NEW_CATEGORY_MAP).filter((id) => !newCategoryIdSet.has(id))));
-            if (oldCategoryIds.length > 0) {
-                await CategoryModel.deleteMany({ id: { $in: oldCategoryIds } });
-            }
-            await CategoryModel.deleteMany({
-                name: { $in: [/paan corner/i, /chicken, meat & fish/i, /dairy & bakery/i] }
-            });
-            
-            // Seed Offers if empty
+            // Seed Offers only if empty
             const offerCount = await OfferModel.countDocuments();
             if (offerCount === 0) {
                 for (const o of SEED_OFFERS) {
-                    await OfferModel.create(o);
+                    await OfferModel.updateOne({ id: o.id }, { $setOnInsert: o }, { upsert: true });
                 }
             }
             
-            // Seed Homepage & Company CMS if empty (or refresh stale category IDs from old schema)
-            const hpDoc = (await SiteSettingsModel.findOne({ key: 'homepage' }).lean());
-            if (!hpDoc) {
-                await SiteSettingsModel.create({
+            // Seed Homepage & Company CMS only if missing (never overwrite existing settings)
+            await SiteSettingsModel.updateOne({ key: 'homepage' }, {
+                $setOnInsert: {
                     key: 'homepage',
                     value: SEED_HOMEPAGE_SETTINGS,
                     updatedAt: new Date().toISOString()
-                });
-            }
-            else {
-                const curCats = hpDoc.value?.popularCategoryIds || [];
-                const hasObsoleteCat = curCats.some((id) => !newCategoryIdSet.has(id));
-                if (hasObsoleteCat) {
-                    await SiteSettingsModel.updateOne({ key: 'homepage' }, {
-                        $set: {
-                            'value.popularCategoryIds': SEED_HOMEPAGE_SETTINGS.popularCategoryIds,
-                            'value.featuredProductIds': SEED_HOMEPAGE_SETTINGS.featuredProductIds
-                        }
-                    });
                 }
-            }
+            }, { upsert: true });
             
-            const compDoc = await SiteSettingsModel.findOne({ key: 'company' }).lean();
-            if (!compDoc) {
-                await SiteSettingsModel.create({
+            await SiteSettingsModel.updateOne({ key: 'company' }, {
+                $setOnInsert: {
                     key: 'company',
                     value: SEED_COMPANY_INFO,
                     updatedAt: new Date().toISOString()
-                });
-            }
+                }
+            }, { upsert: true });
             
             // Seed notifications only if empty
             const notifCount = await NotificationModel.countDocuments();
             if (notifCount === 0) {
                 for (const n of SEED_NOTIFICATIONS) {
                     const { isRead, readAt, ...doc } = n;
-                    await NotificationModel.create(doc);
+                    await NotificationModel.updateOne({ id: doc.id }, { $setOnInsert: doc }, { upsert: true });
                 }
             }
             
             const actCount = await ActivityLogModel.countDocuments();
             if (actCount === 0) {
                 for (const act of SEED_ACTIVITIES) {
-                    await ActivityLogModel.create(act);
+                    await ActivityLogModel.updateOne({ id: act.id }, { $setOnInsert: act }, { upsert: true });
                 }
             }
             
             console.log(`🍃 [MongoDB] Verified / idempotently seeded Retailmedium collections (${SEED_CATEGORIES.length} categories, ${SEED_PRODUCTS.length} products).`);
         }
         catch (err) {
-            console.warn('MongoDB seed warning:', err);
+            this.handleMongoError('MongoDB seed error', err);
         }
     }
     
@@ -213,27 +180,27 @@ class RetailmediumDatabaseService {
     // ADMIN AUTHENTICATION & PROFILE
     // ==========================================
     async getAdminByIdentifier(identifier) {
+        this.ensureMongoInProduction();
         const clean = identifier.trim().toLowerCase();
         if (this.isMongoReady) {
             try {
                 const doc = await AdminModel.findOne({
                     $or: [{ email: clean }, { username: clean }]
                 }).lean();
-                if (doc) {
-                    const d = doc;
-                    return {
-                        id: d.id,
-                        username: d.username,
-                        name: d.name,
-                        email: d.email,
-                        avatarUrl: d.avatarUrl || '',
-                        role: 'admin',
-                        passwordHash: d.password
-                    };
-                }
+                if (!doc)
+                    return undefined;
+                return {
+                    id: doc.id,
+                    username: doc.username,
+                    name: doc.name,
+                    email: doc.email,
+                    avatarUrl: doc.avatarUrl || '',
+                    role: 'admin',
+                    passwordHash: doc.password
+                };
             }
             catch (err) {
-                console.warn('Mongo admin read error:', err);
+                this.handleMongoError('Mongo admin read error', err);
             }
         }
         
@@ -246,23 +213,23 @@ class RetailmediumDatabaseService {
     }
     
     async getAdminById(id) {
+        this.ensureMongoInProduction();
         if (this.isMongoReady) {
             try {
                 const doc = await AdminModel.findOne({ id }).lean();
-                if (doc) {
-                    const d = doc;
-                    return {
-                        id: d.id,
-                        username: d.username,
-                        name: d.name,
-                        email: d.email,
-                        avatarUrl: d.avatarUrl || '',
-                        role: 'admin'
-                    };
-                }
+                if (!doc)
+                    return undefined;
+                return {
+                    id: doc.id,
+                    username: doc.username,
+                    name: doc.name,
+                    email: doc.email,
+                    avatarUrl: doc.avatarUrl || '',
+                    role: 'admin'
+                };
             }
             catch (err) {
-                console.warn('Mongo admin read error:', err);
+                this.handleMongoError('Mongo admin read error', err);
             }
         }
         
@@ -274,24 +241,23 @@ class RetailmediumDatabaseService {
     }
     
     async updateAdminProfile(adminId, input) {
+        this.ensureMongoInProduction();
         let existing = this.memAdmins.get(adminId);
         if (this.isMongoReady) {
             try {
                 const doc = (await AdminModel.findOne({ id: adminId }).lean());
-                if (doc) {
-                    existing = {
-                        id: doc.id,
-                        username: doc.username,
-                        name: doc.name,
-                        email: doc.email,
-                        avatarUrl: doc.avatarUrl || '',
-                        role: 'admin',
-                        passwordHash: doc.password
-                    };
-                }
+                existing = doc ? {
+                    id: doc.id,
+                    username: doc.username,
+                    name: doc.name,
+                    email: doc.email,
+                    avatarUrl: doc.avatarUrl || '',
+                    role: 'admin',
+                    passwordHash: doc.password
+                } : undefined;
             }
             catch (err) {
-                console.warn('Mongo admin profile read warning:', err);
+                this.handleMongoError('Mongo admin profile read warning', err);
             }
         }
         if (!existing)
@@ -370,6 +336,7 @@ class RetailmediumDatabaseService {
     }
     
     async getCategories(options = {}) {
+        this.ensureMongoInProduction();
         let categories = [];
         let products = [];
         
@@ -394,7 +361,7 @@ class RetailmediumDatabaseService {
                 products = prodDocs;
             }
             catch (err) {
-                console.warn('Mongo categories read warning:', err);
+                this.handleMongoError('Mongo categories read warning', err);
                 categories = Array.from(this.memCategories.values());
                 products = Array.from(this.memProducts.values());
             }
@@ -548,7 +515,7 @@ class RetailmediumDatabaseService {
                 }));
             }
             catch (err) {
-                console.warn('Mongo products read warning:', err);
+                this.handleMongoError('Mongo products read warning', err);
                 products = Array.from(this.memProducts.values());
             }
         }
@@ -766,6 +733,7 @@ class RetailmediumDatabaseService {
     // OFFERS & DISCOUNTS CMS
     // ==========================================
     async getOffers(options = {}) {
+        this.ensureMongoInProduction();
         let list = [];
         if (this.isMongoReady) {
             try {
@@ -784,7 +752,7 @@ class RetailmediumDatabaseService {
                 }));
             }
             catch (err) {
-                console.warn('Mongo offers read warning:', err);
+                this.handleMongoError('Mongo offers read warning', err);
                 list = Array.from(this.memOffers.values());
             }
         }
@@ -883,20 +851,23 @@ class RetailmediumDatabaseService {
     // SITE SETTINGS (HOMEPAGE, ABOUT, CONTACT CMS)
     // ==========================================
     async getHomepageSettings() {
+        this.ensureMongoInProduction();
         if (this.isMongoReady) {
             try {
                 const doc = (await SiteSettingsModel.findOne({ key: 'homepage' }).lean());
                 if (doc?.value)
                     return doc.value;
+                return SEED_HOMEPAGE_SETTINGS;
             }
             catch (err) {
-                console.warn('Mongo homepage settings read warning:', err);
+                this.handleMongoError('Mongo homepage settings read warning', err);
             }
         }
         return this.memHomepageSettings;
     }
     
     async updateHomepageSettings(settings) {
+        this.ensureMongoInProduction();
         this.memHomepageSettings = settings;
         if (this.isMongoReady) {
             await SiteSettingsModel.findOneAndUpdate({ key: 'homepage' }, { $set: { value: settings, updatedAt: new Date().toISOString() } }, { upsert: true });
@@ -906,20 +877,23 @@ class RetailmediumDatabaseService {
     }
     
     async getCompanyInfo() {
+        this.ensureMongoInProduction();
         if (this.isMongoReady) {
             try {
                 const doc = (await SiteSettingsModel.findOne({ key: 'company' }).lean());
                 if (doc?.value)
                     return doc.value;
+                return SEED_COMPANY_INFO;
             }
             catch (err) {
-                console.warn('Mongo company info read warning:', err);
+                this.handleMongoError('Mongo company info read warning', err);
             }
         }
         return this.memCompanyInfo;
     }
     
     async updateCompanyInfo(info) {
+        this.ensureMongoInProduction();
         this.memCompanyInfo = info;
         if (this.isMongoReady) {
             await SiteSettingsModel.findOneAndUpdate({ key: 'company' }, { $set: { value: info, updatedAt: new Date().toISOString() } }, { upsert: true });
@@ -932,6 +906,7 @@ class RetailmediumDatabaseService {
     // NOTIFICATIONS & PER-CUSTOMER READ STATE
     // ==========================================
     async getCustomerReadMap(customerId) {
+        this.ensureMongoInProduction();
         if (this.isMongoReady) {
             try {
                 const docs = await CustomerReadModel.find({ customerId }).lean();
@@ -942,13 +917,14 @@ class RetailmediumDatabaseService {
                 return map;
             }
             catch (err) {
-                console.warn('Mongo read state fetch warning:', err);
+                this.handleMongoError('Mongo read state fetch warning', err);
             }
         }
         return this.memCustomerReads.get(customerId) || new Map();
     }
     
     async addNotification(notif) {
+        this.ensureMongoInProduction();
         this.memNotifications.set(notif.id, notif);
         if (this.isMongoReady) {
             try {
@@ -956,7 +932,7 @@ class RetailmediumDatabaseService {
                 await NotificationModel.create(doc);
             }
             catch (err) {
-                console.warn('Mongo notification save warning:', err);
+                this.handleMongoError('Mongo notification save warning', err);
             }
         }
         await this.logActivity('NOTIFICATION_SENT', 'notification', `Sent notification "${notif.title}"`);
@@ -964,8 +940,9 @@ class RetailmediumDatabaseService {
     }
     
     async updateNotification(id, input) {
-        let existing = this.memNotifications.get(id);
-        if (!existing && this.isMongoReady) {
+        this.ensureMongoInProduction();
+        let existing = this.isMongoReady ? undefined : this.memNotifications.get(id);
+        if (this.isMongoReady) {
             const doc = await NotificationModel.findOne({ id }).lean();
             if (doc)
                 existing = doc;
@@ -998,7 +975,7 @@ class RetailmediumDatabaseService {
                 });
             }
             catch (err) {
-                console.warn('Mongo notification update warning:', err);
+                this.handleMongoError('Mongo notification update warning', err);
             }
         }
         
@@ -1012,6 +989,7 @@ class RetailmediumDatabaseService {
     }
     
     async bulkDeleteNotifications(ids) {
+        this.ensureMongoInProduction();
         const uniqueIds = Array.from(new Set(ids));
         const deletedIds = [];
         
@@ -1039,7 +1017,7 @@ class RetailmediumDatabaseService {
                 ]);
             }
             catch (err) {
-                console.warn('Mongo notification delete warning:', err);
+                this.handleMongoError('Mongo notification delete warning', err);
             }
         }
         
@@ -1051,6 +1029,7 @@ class RetailmediumDatabaseService {
     }
     
     async getNotifications(params = {}) {
+        this.ensureMongoInProduction();
         const { customerId, status = 'all', type, since, limit = 100 } = params;
         
         let rawList = [];
@@ -1074,7 +1053,7 @@ class RetailmediumDatabaseService {
                 }));
             }
             catch (err) {
-                console.warn('Mongo notifications fetch warning:', err);
+                this.handleMongoError('Mongo notifications fetch warning', err);
                 rawList = Array.from(this.memNotifications.values());
             }
         }
@@ -1169,7 +1148,7 @@ class RetailmediumDatabaseService {
                 await CustomerReadModel.bulkWrite(ops);
             }
             catch (err) {
-                console.warn('Mongo bulkWrite mark read warning:', err);
+                this.handleMongoError('Mongo bulkWrite mark read warning', err);
             }
         }
         
@@ -1187,6 +1166,14 @@ class RetailmediumDatabaseService {
     // CUSTOMER PREFERENCES & PUSH SUBSCRIPTIONS
     // ==========================================
     async getCustomerPreferences(customerId) {
+        this.ensureMongoInProduction();
+        const defaults = {
+            customerId,
+            inApp: true,
+            email: false,
+            emailAddress: '',
+            push: false
+        };
         if (this.isMongoReady) {
             try {
                 const doc = await CustomerPreferenceModel.findOne({ customerId }).lean();
@@ -1200,9 +1187,10 @@ class RetailmediumDatabaseService {
                         push: d.push ?? false
                     };
                 }
+                return defaults;
             }
             catch (err) {
-                console.warn('Mongo customer preference read warning:', err);
+                this.handleMongoError('Mongo customer preference read warning', err);
             }
         }
         
@@ -1210,18 +1198,12 @@ class RetailmediumDatabaseService {
         if (mem)
             return mem;
         
-        const defaults = {
-            customerId,
-            inApp: true,
-            email: false,
-            emailAddress: '',
-            push: false
-        };
         this.memPreferences.set(customerId, defaults);
         return defaults;
     }
     
     async saveCustomerPreferences(prefs) {
+        this.ensureMongoInProduction();
         this.memPreferences.set(prefs.customerId, prefs);
         
         if (this.isMongoReady) {
@@ -1237,13 +1219,14 @@ class RetailmediumDatabaseService {
                 }, { upsert: true, new: true });
             }
             catch (err) {
-                console.warn('Mongo customer preference save warning:', err);
+                this.handleMongoError('Mongo customer preference save warning', err);
             }
         }
         return prefs;
     }
     
     async getAllEmailSubscribers() {
+        this.ensureMongoInProduction();
         if (this.isMongoReady) {
             try {
                 const docs = await CustomerPreferenceModel.find({
@@ -1259,7 +1242,7 @@ class RetailmediumDatabaseService {
                 }));
             }
             catch (err) {
-                console.warn('Mongo email subscribers read warning:', err);
+                this.handleMongoError('Mongo email subscribers read warning', err);
             }
         }
         
@@ -1267,6 +1250,7 @@ class RetailmediumDatabaseService {
     }
     
     async savePushSub(sub) {
+        this.ensureMongoInProduction();
         this.memPushSubs.set(sub.customerId, sub);
         if (this.isMongoReady) {
             try {
@@ -1280,12 +1264,13 @@ class RetailmediumDatabaseService {
                 }, { upsert: true });
             }
             catch (err) {
-                console.warn('Mongo push sub save warning:', err);
+                this.handleMongoError('Mongo push sub save warning', err);
             }
         }
     }
     
     async getPushSub(customerId) {
+        this.ensureMongoInProduction();
         if (this.isMongoReady) {
             try {
                 const doc = await PushSubModel.findOne({ customerId }).lean();
@@ -1298,15 +1283,17 @@ class RetailmediumDatabaseService {
                         permission: d.permission
                     };
                 }
+                return undefined;
             }
             catch (err) {
-                console.warn('Mongo push sub read warning:', err);
+                this.handleMongoError('Mongo push sub read warning', err);
             }
         }
         return this.memPushSubs.get(customerId);
     }
     
     async getAllGrantedPushSubs() {
+        this.ensureMongoInProduction();
         if (this.isMongoReady) {
             try {
                 const docs = await PushSubModel.find({ permission: 'granted' }).lean();
@@ -1318,7 +1305,7 @@ class RetailmediumDatabaseService {
                 }));
             }
             catch (err) {
-                console.warn('Mongo granted push subs warning:', err);
+                this.handleMongoError('Mongo granted push subs warning', err);
             }
         }
         return Array.from(this.memPushSubs.values()).filter((s) => s.permission === 'granted');
@@ -1658,11 +1645,12 @@ class RetailmediumDatabaseService {
                 }));
             }
             catch (err) {
-                console.warn('Mongo orders read warning:', err);
+                this.handleMongoError('Mongo orders read warning', err);
                 orders = Array.from(this.memOrders.values());
             }
         }
         else {
+            this.ensureMongoInProduction();
             orders = Array.from(this.memOrders.values());
         }
         
@@ -1685,6 +1673,7 @@ class RetailmediumDatabaseService {
     }
     
     async getOrderById(orderId) {
+        this.ensureMongoInProduction();
         if (this.isMongoReady) {
             try {
                 const doc = (await OrderModel.findOne({ orderId }).lean());
@@ -1709,9 +1698,10 @@ class RetailmediumDatabaseService {
                         updatedAt: doc.updatedAt
                     };
                 }
+                return undefined;
             }
             catch (err) {
-                console.warn('Mongo single order read warning:', err);
+                this.handleMongoError('Mongo single order read warning', err);
             }
         }
         return this.memOrders.get(orderId);
@@ -1859,7 +1849,7 @@ class RetailmediumDatabaseService {
                 }
             }
             catch (err) {
-                console.warn('Mongo activity log fetch warning:', err);
+                this.handleMongoError('Mongo activity log fetch warning', err);
             }
         }
         
@@ -2059,10 +2049,11 @@ class RetailmediumDatabaseService {
                 };
             }
             catch (err) {
-                console.warn('Mongo aggregation stats fallback:', err);
+                this.handleMongoError('Mongo aggregation stats fallback', err);
             }
         }
         
+        this.ensureMongoInProduction();
         // Memory mode fallback (mirrors MongoDB aggregation outputs)
         const products = await this.getProducts({ includeUnavailable: 'true' });
         const orders = Array.from(this.memOrders.values());

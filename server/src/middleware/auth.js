@@ -1,9 +1,8 @@
 import jwt from 'jsonwebtoken';
-
-const JWT_SECRET = process.env.JWT_SECRET || 'retailmedium_admin_jwt_secret_2026';
+import { getJwtSecret } from '../config/env.js';
 
 export function generateAdminToken(admin) {
-    return jwt.sign(admin, JWT_SECRET, { expiresIn: '24h' });
+    return jwt.sign(admin, getJwtSecret(), { expiresIn: '24h' });
 }
 
 export function requireAdminAuth(req, res, next) {
@@ -14,7 +13,7 @@ export function requireAdminAuth(req, res, next) {
     
     const token = authHeader.split(' ')[1];
     try {
-        const decoded = jwt.verify(token, JWT_SECRET);
+        const decoded = jwt.verify(token, getJwtSecret());
         if (!decoded || decoded.role !== 'admin') {
             return res.status(403).json({ error: 'Access denied: Admin privileges required' });
         }
